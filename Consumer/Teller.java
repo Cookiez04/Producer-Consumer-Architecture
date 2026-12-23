@@ -1,4 +1,5 @@
 package Consumer;
+
 import Model.Customer;
 import Queue.BankQueue;
 
@@ -13,24 +14,21 @@ public class Teller implements Runnable {
 
     @Override
     public void run() {
-        System.out.printf("Teller %d is starting!\n", id);
-        while (true) {
-            Customer customer = bankQueue.getCustomerForService();
-            if (customer == null) {
-                break; // Stop if the queue manager has stopped
-            }
-            System.out.printf("Teller %d is taking new customer with service time : %d\n\n", id, customer.getServiceTime());
-            if (!customer.isDeparted()) {
-                customer.setServedTime(System.currentTimeMillis());
+        System.out.printf("Teller %d is starting!%n", id);
+        try {
+            Customer customer;
+            while ((customer = bankQueue.getCustomerForService()) != null) {
+                int serviceTime = customer.getServiceTime();
+                long serviceStartedAt = System.currentTimeMillis();
+                System.out.printf("Teller %d started serving a customer, service time: %d%n%n", id, serviceTime);
+                Thread.sleep(serviceTime * 1000L);
+                customer.setServedTime(serviceStartedAt);
                 customer.setServed(true);
-                try {
-                    Thread.sleep(customer.getServiceTime() * 1000); // Simulate service time
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                // System.out.printf("Teller %d ends work\n", id);
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            System.out.printf("Teller %d stops.%n", id);
         }
-        System.out.printf("Teller %d ends its works!\n", id);
     }
 }

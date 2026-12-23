@@ -1,63 +1,61 @@
 package Queue;
-import java.util.LinkedList;
-import java.util.Queue;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
+
 import Model.Customer;
+import java.util.ArrayDeque;
+import java.util.Queue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 public class BankQueue implements Runnable {
     private final int maxQueueLength;
-    private final Queue<Customer> queue;
-    private final Lock lock;
-    private final Condition queueNotEmpty;
-    private volatile boolean running;
+    private final Queue<Customer> queue = new ArrayDeque<>();
+    private final SynchronousQueue<FutureTask<Boolean>> arrivals = new SynchronousQueue<>();
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition customerAvailable = lock.newCondition();
+    private boolean open = true;
 
     public BankQueue(int maxQueueLength) {
         this.maxQueueLength = maxQueueLength;
-        this.queue = new LinkedList<>();
-        this.lock = new ReentrantLock();
-        this.queueNotEmpty = lock.newCondition();
-        this.running = true;
     }
 
-    public boolean addCustomer(Customer customer) {
+    public boolean addCustomer(Customer customer) throws InterruptedException {
+        FutureTask<Boolean> admission = new FutureTask<>(() -> admit(customer));
+        arrivals.put(admission);
+        try {
+            return admission.get();
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("Bank admission failed", e.getCause());
+        }
+    }
+
+    private boolean admit(Customer customer) {
         lock.lock();
         try {
-            if (queue.size() < maxQueueLength) {
-                queue.offer(customer);
-                queueNotEmpty.signal(); // Signal tellers that a customer is available
-                return true;
-            } else {
+            if (!open) {
+                return false;
+            }
+            if (queue.size() >= maxQueueLength) {
                 customer.setDeparted(true);
                 return false;
             }
+            queue.add(customer);
+            customerAvailable.signal();
+            return true;
         } finally {
             lock.unlock();
         }
     }
 
-    public Customer getCustomerForService() {
-        lock.lock();
+    public Customer getCustomerForService() throws InterruptedException {
+        lock.lockInterruptibly();
         try {
-            while (queue.isEmpty() && running) {
-                queueNotEmpty.await(); // Wait until a customer is available
+            while (queue.isEmpty() && open) {
+                customerAvailable.await();
             }
-            if(running == false) return null;
-            return queue.poll();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public void stop() {
-        lock.lock();
-        try {
-            running = false;
-            queueNotEmpty.signalAll(); // Wake up all waiting tellers
+            return open ? queue.remove() : null;
         } finally {
             lock.unlock();
         }
@@ -65,15 +63,21 @@ public class BankQueue implements Runnable {
 
     @Override
     public void run() {
-        // System.out.println("Thread BankQueue is running!");
-        // This thread just manages the queue and waits for new customers
-        while (running) {
-            try {
-                Thread.sleep(1000); // Just keep this thread alive
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                arrivals.take().run();
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            lock.lock();
+            try {
+                open = false;
+                customerAvailable.signalAll();
+            } finally {
+                lock.unlock();
+            }
+            System.out.println("BankQueue stops!\n");
         }
-        System.out.println("BankQueue stops!\n");   
     }
 }

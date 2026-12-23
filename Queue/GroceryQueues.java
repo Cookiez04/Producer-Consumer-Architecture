@@ -1,88 +1,135 @@
 package Queue;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.locks.ReentrantLock;
 
 import Consumer.Cashier;
 import Model.Customer;
-import Producer.QueueSimulator;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
-public class GroceryQueues {
-    private final List<Cashier> cashiers;
-    private final int numCashiers;
+public class GroceryQueues implements Runnable {
+    private static final long ADMISSION_TIMEOUT = TimeUnit.SECONDS.toNanos(10);
+
+    private final List<Cashier> cashiers = new ArrayList<>();
+    private final List<Thread> cashierThreads = new ArrayList<>();
+    private final Queue<Arrival> arrivals = new ArrayDeque<>();
     private final ReentrantLock lock = new ReentrantLock();
-    Thread[] CashierThread;
+    private final Condition changed = lock.newCondition();
 
-    public GroceryQueues(int numCashiers, int maxQueueLength, QueueSimulator simulator) {
-        System.out.println("GroceryQueue starts.\n");
-        this.cashiers = new ArrayList<>();
-        this.numCashiers = numCashiers;
-        this.CashierThread = new Thread[numCashiers];
+    public GroceryQueues(int numCashiers, int maxQueueLength) {
         for (int i = 0; i < numCashiers; i++) {
-            Cashier cashier = new Cashier(maxQueueLength, simulator, i);
+            Cashier cashier = new Cashier(maxQueueLength, this::signalChange, i);
             cashiers.add(cashier);
-            CashierThread[i] = new Thread(cashier); // Start each Cashier thread
-        }
-    }
-
-    public void start() {
-        for (int i = 0; i < numCashiers; i++) {
-            CashierThread[i].start();
+            cashierThreads.add(new Thread(cashier, "cashier-" + i));
         }
     }
 
     public void addCustomer(Customer customer) {
-        new Thread(() -> {
-            long startTime = System.currentTimeMillis();
-            boolean added = false;
-
-            while (System.currentTimeMillis() - startTime < 10000 && !added) { // Wait for up to 10 seconds
-                lock.lock();
-                try {
-                    Cashier bestCashier = null;
-
-                    // Find the cashier with the fewest number of people waiting
-                    for (Cashier cashier : cashiers) {
-                        if (bestCashier == null || cashier.getQueueSize() < bestCashier.getQueueSize()) {
-                            bestCashier = cashier;
-                        }
-                    }
-
-                    // Check if the best cashier's queue has space
-                    if (bestCashier != null && bestCashier.getQueueSize() < bestCashier.getMaxQueueLength()) {
-                        bestCashier.addCustomer(customer);
-                        added = true;
-                    }
-                } finally {
-                    lock.unlock();
-                }
-
-                try {
-                    Thread.sleep(100); // Check every 100 milliseconds
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-
-            if (!added) {
-                System.out.printf("Customer departed from GroceryQueue which arrived at %d\n\n", customer.getArrivalTime());
-                customer.setDeparted(true);
-            }
-        }).start();
+        lock.lock();
+        try {
+            arrivals.add(new Arrival(customer));
+            changed.signal();
+        } finally {
+            lock.unlock();
+        }
     }
 
-    public void stopAllCashiers() {
-        for (Cashier cashier : cashiers) {
-            cashier.stop();
+    private void signalChange() {
+        lock.lock();
+        try {
+            changed.signal();
+        } finally {
+            lock.unlock();
         }
-        for(int i = 0; i < numCashiers; i++) {
-            try {
-                CashierThread[i].interrupt();
-                CashierThread[i].join();
-            } catch (InterruptedException e) {
-                // TODO Auto-generated catch block
-                e.printStackTrace();
+    }
+
+    private Cashier shortestLine() {
+        Cashier shortest = null;
+        int shortestSize = Integer.MAX_VALUE;
+        for (Cashier cashier : cashiers) {
+            int size = cashier.getQueueSize();
+            if (size < shortestSize) {
+                shortest = cashier;
+                shortestSize = size;
             }
+        }
+        return shortest;
+    }
+
+    private void dispatch() throws InterruptedException {
+        lock.lockInterruptibly();
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                Arrival arrival = arrivals.peek();
+                if (arrival == null) {
+                    changed.await();
+                    continue;
+                }
+
+                long remaining = arrival.deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    arrivals.remove();
+                    arrival.customer.setDeparted(true);
+                    System.out.printf("Customer departed from GroceryQueue which arrived at %d%n%n",
+                            arrival.customer.getArrivalTime());
+                    continue;
+                }
+
+                Cashier cashier = shortestLine();
+                if (cashier != null && cashier.addCustomer(arrival.customer)) {
+                    arrivals.remove();
+                } else {
+                    changed.awaitNanos(remaining);
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void run() {
+        System.out.println("GroceryQueue starts.\n");
+        try {
+            for (Thread cashier : cashierThreads) {
+                cashier.start();
+            }
+            dispatch();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            stopCashiers();
+        }
+    }
+
+    private void stopCashiers() {
+        for (Thread cashier : cashierThreads) {
+            cashier.interrupt();
+        }
+        boolean interrupted = Thread.interrupted();
+        for (Thread cashier : cashierThreads) {
+            while (cashier.isAlive()) {
+                try {
+                    cashier.join();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static class Arrival {
+        private final Customer customer;
+        private final long deadline = System.nanoTime() + ADMISSION_TIMEOUT;
+
+        private Arrival(Customer customer) {
+            this.customer = customer;
         }
     }
 }

@@ -1,26 +1,22 @@
 package Consumer;
-import java.util.LinkedList;
-import java.util.Queue;
-// import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.locks.ReentrantLock;
 
 import Model.Customer;
-import Producer.QueueSimulator;
+import java.util.ArrayDeque;
+import java.util.Queue;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 public class Cashier implements Runnable {
-    private final Queue<Customer> queue;
+    private final Queue<Customer> queue = new ArrayDeque<>();
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition customerAvailable = lock.newCondition();
     private final int maxQueueLength;
-    private final ReentrantLock lock;
-    private boolean running;
-    // private final QueueSimulator simulator;
+    private final Runnable onSpaceAvailable;
     private final int id;
 
-    public Cashier(int maxQueueLength, QueueSimulator simulator, int id) {
-        this.queue = new LinkedList<>();
+    public Cashier(int maxQueueLength, Runnable onSpaceAvailable, int id) {
         this.maxQueueLength = maxQueueLength;
-        this.lock = new ReentrantLock();
-        this.running = true;
-        // this.simulator = simulator;
+        this.onSpaceAvailable = onSpaceAvailable;
         this.id = id;
     }
 
@@ -33,61 +29,52 @@ public class Cashier implements Runnable {
         }
     }
 
-    public int getMaxQueueLength() {
-        return maxQueueLength;
-    }
-
     public boolean addCustomer(Customer customer) {
         lock.lock();
         try {
-            if (queue.size() < maxQueueLength) {
-                System.out.printf("Cashier Queue %d got new customer.\n\n", id);
-                queue.offer(customer);
-                return true;
+            if (queue.size() >= maxQueueLength) {
+                return false;
             }
-            return false;
+            queue.add(customer);
+            customerAvailable.signal();
+            System.out.printf("Cashier Queue %d got new customer.%n%n", id);
+            return true;
         } finally {
             lock.unlock();
         }
     }
 
-    public void stop() {
-        running = false;
+    private Customer takeCustomer() throws InterruptedException {
+        lock.lockInterruptibly();
+        try {
+            while (queue.isEmpty()) {
+                customerAvailable.await();
+            }
+            return queue.remove();
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override
     public void run() {
-        System.out.printf("Cashier %d starts working.\n", id);
-        while (running) {
-            Customer customer = null;
-            lock.lock();
-            try {
-                if (!queue.isEmpty()) {
-                    customer = queue.poll();
-                }
-            } finally {
-                lock.unlock();
+        System.out.printf("Cashier %d starts working.%n", id);
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                Customer customer = takeCustomer();
+                // The dispatcher can check this lineup while holding its own lock.
+                onSpaceAvailable.run();
+                int serviceTime = customer.getServiceTime();
+                long serviceStartedAt = System.currentTimeMillis();
+                System.out.printf("Cashier %d started serving a customer, service time: %d%n%n", id, serviceTime);
+                Thread.sleep(serviceTime * 1000L);
+                customer.setServedTime(serviceStartedAt);
+                customer.setServed(true);
             }
-
-            if (customer != null) {
-                try {
-                    int serviceTime = customer.getServiceTime(); // Use customer-specific service time
-                    customer.setServedTime(System.currentTimeMillis());
-                    System.out.printf("Cashier %d served customer, service time : %d\n\n", id, serviceTime);
-                    Thread.sleep(serviceTime * 1000L); // Simulate service time
-                    customer.setServed(true);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-
-            try {
-                Thread.sleep(100); // Check for new customers every 100 milliseconds
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            System.out.printf("Cashier %d stops.%n", id);
         }
-        System.out.printf("Cashier %d stops.\n", id);
-        
     }
 }
