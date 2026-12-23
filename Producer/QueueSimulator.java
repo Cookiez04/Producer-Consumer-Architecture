@@ -96,12 +96,13 @@ public class QueueSimulator implements Runnable {
                 totalWaitMillis += customer.getServedTime() - customer.getArrivalTime();
             }
         }
-        double averageWaitSeconds = served == 0 ? 0 : totalWaitMillis / (served * 1000.0);
+        int unfinished = customers.size() - departed - served;
+        String averageWait = served == 0 ? "N/A" : (totalWaitMillis / (served * 1000.0)) + " seconds";
         output.write("---    --- " + queueName + "   --- ---\n");
         output.write("Total customers arrived: " + customers.size() + "\n");
         output.write("Total customers departed without being served: " + departed + "\n");
         output.write("Total customers served: " + served + "\n");
-        output.write("Average amount of time taken to serve each customer: "
-                + averageWaitSeconds + " seconds\n\n");
+        output.write("Total customers unfinished at simulation end: " + unfinished + "\n");
+        output.write("Average queue waiting time (completed customers): " + averageWait + "\n\n");
     }
 }
